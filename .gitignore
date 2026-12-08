@@ -1,0 +1,22 @@
+# ── Secrets ───────────────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+
+# ── Node ──────────────────────────────────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ── Vite / Build outputs ─────────────────────────────────────────────────────
+dist/
+build/
+
+# ── Uploads (user data — not source code) ────────────────────────────────────
+server/uploads/
+
+# ── OS / IDE ──────────────────────────────────────────────────────────────────
+.grep
+Thumbs.db
+*.log

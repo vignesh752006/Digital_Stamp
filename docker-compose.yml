@@ -1,0 +1,154 @@
+# =============================================================================
+# StampCard — Docker Compose
+#
+# Starts the full stack with a single command:
+#   docker compose up --build
+#
+# Port map (host → container):
+#   27017 → MongoDB          (also accessible via MongoDB Compass at localhost:27017)
+#   5000  → API server       (http://localhost:5000)
+#   3001  → Super Admin app  (http://localhost:3001)
+#   3002  → Business app     (http://localhost:3002)
+#   3003  → Customer PWA     (http://localhost:3003)
+#
+# Secrets are read from a root .env file (copy .env.example → .env).
+# NEVER hardcode secrets here.
+# =============================================================================
+
+services:
+
+  # ── MongoDB ─────────────────────────────────────────────────────────────────
+  # Official MongoDB 7 image with a named volume for persistent data.
+  # Data survives container restarts; `docker compose down -v` removes the volume.
+  mongo:
+    image: mongo:7
+    container_name: stampcard_mongo
+    restart: unless-stopped
+    ports:
+      # Expose to host so you can connect with MongoDB Compass during development.
+      # Remove or change to "127.0.0.1:27017:27017" in production.
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - stampcard-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping').ok", "--quiet"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── API Server ───────────────────────────────────────────────────────────────
+  # Node.js + Express. Waits for MongoDB to pass its healthcheck before starting.
+  # All secrets come from the root .env file via env_file.
+  # MONGO_URI is overridden here to use the Docker service name "mongo".
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: stampcard_server
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    env_file:
+      # Load ALL server vars (JWT_SECRET, Firebase, email, etc.) from root .env
+      - .env
+    environment:
+      # Override MONGO_URI so the server talks to the Docker mongo service,
+      # not whatever MONGO_URI is set to in .env (which may point to Atlas).
+      - MONGO_URI=mongodb+srv://<mavixitsolutions_db_user>:gvcqOfOBltOtaGZy@cluster0.9hkc8t0.mongodb.net/loyaltydb
+      - NODE_ENV=production
+      # These CORS origins match the Docker port mappings below
+      - CLIENT_SUPERADMIN_URL=http://localhost:3001,http://192.168.31.118:3001,http://10.109.227.233:3001
+      - CLIENT_BUSINESS_URL=http://localhost:3002,http://192.168.31.118:3002,http://10.109.227.233:3002
+      - CLIENT_CUSTOMER_URL=http://localhost:3003,http://192.168.31.118:3003,http://10.109.227.233:3003
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - stampcard-net
+    volumes:
+      # Persist uploaded logo files outside the container
+      - server-uploads:/app/uploads
+
+  # ── Super Admin Dashboard ────────────────────────────────────────────────────
+  # Nginx serves the Vite-built static files.
+  # VITE_API_BASE_URL is baked into the JS bundle at build time.
+  client-superadmin:
+    build:
+      context: ./client-superadmin
+      dockerfile: Dockerfile
+      args:
+        # The browser calls the API at this URL — must be reachable FROM THE BROWSER
+        # (i.e., localhost:5000, not the Docker-internal "server:5000")
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000}
+    container_name: stampcard_superadmin
+    restart: unless-stopped
+    ports:
+      - "3001:80"
+    depends_on:
+      server:
+        condition: service_healthy
+    networks:
+      - stampcard-net
+
+  # ── Business Dashboard ───────────────────────────────────────────────────────
+  client-business:
+    build:
+      context: ./client-business
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000}
+        # Used to generate QR codes pointing at the customer app
+        VITE_CUSTOMER_APP_URL: ${VITE_CUSTOMER_APP_URL:-http://localhost:3003}
+    container_name: stampcard_business
+    restart: unless-stopped
+    ports:
+      - "3002:80"
+    depends_on:
+      server:
+        condition: service_healthy
+    networks:
+      - stampcard-net
+
+  # ── Customer PWA ─────────────────────────────────────────────────────────────
+  # Firebase client SDK vars are public (not secret) and safe to bake into bundle.
+  client-customer:
+    build:
+      context: ./client-customer
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000}
+        VITE_APP_URL: ${VITE_APP_URL:-http://localhost:3003}
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID}
+    container_name: stampcard_customer
+    restart: unless-stopped
+    ports:
+      - "3003:80"
+    depends_on:
+      server:
+        condition: service_healthy
+    networks:
+      - stampcard-net
+
+# =============================================================================
+# Networks — all services communicate by service name on this bridge network
+# =============================================================================
+networks:
+  stampcard-net:
+    driver: bridge
+
+# =============================================================================
+# Volumes — named volumes survive container restarts
+# =============================================================================
+volumes:
+  mongo-data:
+    # MongoDB data persists across `docker compose down` (but not `down -v`)
+  server-uploads:
+    # Business logo uploads persist outside the server container
